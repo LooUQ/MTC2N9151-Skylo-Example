@@ -6,11 +6,11 @@
 
 cmake_minimum_required(VERSION 3.20.0)
 
-# Local credentials (TagoIO token/hash), kept out of git. See secrets.conf.example.
+# Local credentials (TagoIO Token Hash/Serial Number), kept out of git. See secrets.conf.example.
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/secrets.conf)
   list(APPEND EXTRA_CONF_FILE ${CMAKE_CURRENT_SOURCE_DIR}/secrets.conf)
 else()
-  message(WARNING "secrets.conf not found: TagoIO token/hash will be empty. "
+  message(WARNING "secrets.conf not found: TagoIO Token Hash/Serial Number will be empty. "
                   "Copy secrets.conf.example to secrets.conf and fill it in.")
 endif()
 

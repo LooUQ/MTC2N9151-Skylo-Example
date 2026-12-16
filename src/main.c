@@ -1001,10 +1001,10 @@ static int render_payload(char *out, size_t out_size, unsigned int counter)
 			break;
 
 		case 'i':
-			w = snprintf(out + n, out_size - n, "%s", CONFIG_TAGO_DEVICE_TOKEN);
+			w = snprintf(out + n, out_size - n, "%s", CONFIG_TAGO_SERIAL);
 			break;
 		case 'h':
-			w = snprintf(out + n, out_size - n, "%s", CONFIG_TAGO_HASH);
+			w = snprintf(out + n, out_size - n, "%s", CONFIG_TAGO_TOKEN_HASH);
 			break;
         case 'c':
 			w = snprintf(out + n, out_size - n, "%u", counter);
@@ -1389,8 +1389,8 @@ static void sync_time(void)
 int main(void)
 {
 	printk("LooUQ MTC2-N9151 NTN/UDP sample started\n");
-	if (strlen(CONFIG_TAGO_DEVICE_TOKEN) == 0 || strlen(CONFIG_TAGO_HASH) == 0) {
-		printk("WARNING: TagoIO token/hash not set; copy secrets.conf.example "
+	if (strlen(CONFIG_TAGO_SERIAL) == 0 || strlen(CONFIG_TAGO_TOKEN_HASH) == 0) {
+		printk("WARNING: TagoIO serial/token hash not set; copy secrets.conf.example "
 		       "to secrets.conf and rebuild\n");
 	}
 	modem_init();

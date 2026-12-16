@@ -174,17 +174,20 @@ config TEST_INTERVAL
     int "Interval between UDP transmissions (s)"
     default 10
 
-config TAGO_DEVICE_TOKEN
-    string "Device identifier token for payloads"
+config TAGO_SERIAL
+    string "TagoTiP device Serial Number"
     default ""
     help
+      Serial Number assigned to the device in TagoIO (TagoTiP network).
       Set in secrets.conf (not committed); see secrets.conf.example.
 
-config TAGO_HASH
-    string "Device hash token for payloads"
+config TAGO_TOKEN_HASH
+    string "TagoTiP Token Hash"
     default ""
     help
-      Set in secrets.conf (not committed); see secrets.conf.example.
+      16-hex-char Token Hash from Devices > Authorization (format
+      TagoTiP(s)). Set in secrets.conf (not committed); see
+      secrets.conf.example.
 
 config TEST_PAYLOADTEMPLATE
     string "Payload template sent every TEST_INTERVAL seconds"
@@ -192,8 +195,8 @@ config TEST_PAYLOADTEMPLATE
     help
       Sent verbatim except for these tokens, expanded at send time:
         %n  test name (CONFIG_TEST_NAME)
-        %i  device token (CONFIG_TAGO_DEVICE_TOKEN)
-        %h  device hash (CONFIG_TAGO_HASH)
+        %i  device Serial Number (CONFIG_TAGO_SERIAL)
+        %h  Token Hash (CONFIG_TAGO_TOKEN_HASH)
         %c  send counter (increments each interval)
         %r  RSRP in dBm (0 if not detectable)
         %q  RSRQ in dB  (0 if not detectable)
