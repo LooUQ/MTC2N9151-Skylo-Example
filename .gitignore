@@ -2,6 +2,9 @@
 *.swp
 *~
 
+# Claude Code local settings
+/.claude/
+
 # archives
 *.zip
 
