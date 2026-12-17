@@ -174,6 +174,16 @@ config TEST_INTERVAL
     int "Interval between UDP transmissions (s)"
     default 10
 
+config NTN_REATTACH_TIMEOUT_S
+    int "Re-attach after this long out of coverage (s), 0 = never"
+    default 900
+    help
+      Periodic sends are skipped while the modem is not registered. If it
+      stays unregistered this long, drop the link and run the full NTN attach
+      again (system mode, band lock, location, PDN, socket). The attach then
+      waits until registration succeeds. 0 disables the forced re-attach and
+      leaves recovery to the modem.
+
 config TAGO_SERIAL
     string "TagoTiP device Serial Number"
     default ""

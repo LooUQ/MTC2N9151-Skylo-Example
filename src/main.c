@@ -118,10 +118,45 @@ static int udp_fd = -1;
 static unsigned int total_cycles;
 static unsigned int good_sends;
 static unsigned int good_recvs;
+/* Periodic sends skipped because the modem was not registered, and the number
+ * of forced re-attaches after CONFIG_NTN_REATTACH_TIMEOUT_S out of coverage.
+ */
+static unsigned int skipped_sends;
+static unsigned int reattaches;
+
+/* Latest network registration status (LTE_LC_EVT_NW_REG_STATUS) and the uptime
+ * (ms) at which the link last went up or down. send() on a UDP socket succeeds
+ * even with no network - the modem accepts the datagram and drops it - so the
+ * main loop checks this before each periodic send.
+ */
+static volatile enum lte_lc_nw_reg_status nw_reg_status = LTE_LC_NW_REG_NOT_REGISTERED;
+static volatile int64_t nw_link_change_uptime;
+
+static bool reg_status_is_registered(enum lte_lc_nw_reg_status s)
+{
+	return s == LTE_LC_NW_REG_REGISTERED_HOME ||
+	       s == LTE_LC_NW_REG_REGISTERED_ROAMING;
+}
 
 /* log_tally() reads the time, but read_unix_time() is defined later with the
  * other modem helpers. */
 static int64_t read_unix_time(void);
+
+/* Format the current time as UTC into buf, or "unknown" before time is set. */
+static void format_utc_now(char *buf, size_t size)
+{
+	int64_t epoch = read_unix_time();
+
+	if (epoch > 0) {
+		time_t t = (time_t)epoch;
+		struct tm tm;
+
+		gmtime_r(&t, &tm);
+		strftime(buf, size, "%Y-%m-%d %H:%M:%S UTC", &tm);
+	} else {
+		snprintf(buf, size, "unknown");
+	}
+}
 
 /* modem_init() registers this, but it is defined later with the startup
  * helpers that use read_unix_time(). */
@@ -210,7 +245,31 @@ static void ntn_handler(const struct ntn_evt *evt)
 static void lte_handler(const struct lte_lc_evt *const evt)
 {
 	switch (evt->type) {
-	case LTE_LC_EVT_NW_REG_STATUS:
+	case LTE_LC_EVT_NW_REG_STATUS: {
+		bool was_up = reg_status_is_registered(nw_reg_status);
+		bool is_up = reg_status_is_registered(evt->nw_reg_status);
+
+		nw_reg_status = evt->nw_reg_status;
+
+		/* Log each up/down transition with a timestamp and how long the
+		 * previous state lasted, so coverage outages show in the log.
+		 */
+		if (was_up != is_up) {
+			int64_t now = k_uptime_get();
+			char when[32];
+
+			format_utc_now(when, sizeof(when));
+			if (nw_link_change_uptime > 0) {
+				printk("Link %s at %s (was %s for %lld s)\n",
+				       is_up ? "UP" : "DOWN", when,
+				       was_up ? "up" : "down",
+				       (now - nw_link_change_uptime) / 1000);
+			} else {
+				printk("Link %s at %s\n", is_up ? "UP" : "DOWN", when);
+			}
+			nw_link_change_uptime = now;
+		}
+
 		if ((evt->nw_reg_status != LTE_LC_NW_REG_REGISTERED_HOME) &&
 		    (evt->nw_reg_status != LTE_LC_NW_REG_REGISTERED_ROAMING)) {
 			/* Satellite registration can take minutes and pass through
@@ -248,6 +307,7 @@ static void lte_handler(const struct lte_lc_evt *const evt)
 		       "Connected - home network" : "Connected - roaming");
 		k_sem_give(&lte_connected);
 		break;
+	}
 	case LTE_LC_EVT_RRC_UPDATE:
 		printk("RRC mode: %s\n",
 		       evt->rrc_mode == LTE_LC_RRC_MODE_CONNECTED ?
@@ -836,19 +896,29 @@ static void udp_send_and_recv(int fd, const void *payload, size_t payload_len)
  */
 static void log_tally(void)
 {
-	int64_t epoch = read_unix_time();
-	char when[32] = "unknown";
+	char when[32];
 
-	if (epoch > 0) {
-		time_t t = (time_t)epoch;
-		struct tm tm;
+	format_utc_now(when, sizeof(when));
+	printk("Tally: time=%s cycles=%u good_sends=%u good_recvs=%u "
+	       "skipped_no_network=%u reattaches=%u\n",
+	       when, total_cycles, good_sends, good_recvs, skipped_sends,
+	       reattaches);
+}
 
-		gmtime_r(&t, &tm);
-		strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S UTC", &tm);
+/* Print whether the modem is registered, its raw status, and how long the link
+ * has been in that state.
+ */
+static void log_registration(void)
+{
+	enum lte_lc_nw_reg_status s = nw_reg_status;
+	const char *state = reg_status_is_registered(s) ? "registered" : "NOT registered";
+
+	if (nw_link_change_uptime > 0) {
+		printk("Registration: %s (status %d) for %lld s\n", state, s,
+		       (k_uptime_get() - nw_link_change_uptime) / 1000);
+	} else {
+		printk("Registration: %s (status %d)\n", state, s);
 	}
-
-	printk("Tally: time=%s cycles=%u good_sends=%u good_recvs=%u\n",
-	       when, total_cycles, good_sends, good_recvs);
 }
 
 /* Read the satellite link quality once registered. %CONEVAL is rejected in
@@ -1154,6 +1224,7 @@ static int cmd_udp_status(const struct shell *sh, size_t argc, char **argv)
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
 
+	log_registration();
 	log_signal_quality();
 	log_modem_status();
 	log_rai_status();
@@ -1443,7 +1514,29 @@ int main(void)
 		int len = render_payload(payload, sizeof(payload), counter);
 
 		total_cycles++;
-		if (len < 0) {
+		if (!reg_status_is_registered(nw_reg_status)) {
+			/* send() would "succeed" with no network - the modem accepts
+			 * the datagram and drops it - so skip it and count it instead.
+			 * The counter still advances, so the gap shows up in seq.
+			 */
+			int64_t down_s = (k_uptime_get() - nw_link_change_uptime) / 1000;
+
+			skipped_sends++;
+			printk("Not registered (status %d, down %lld s); skipping send seq=%u\n",
+			       nw_reg_status, down_s, counter);
+
+			if (CONFIG_NTN_REATTACH_TIMEOUT_S > 0 &&
+			    down_s >= CONFIG_NTN_REATTACH_TIMEOUT_S) {
+				printk("Out of coverage for %lld s (>= %d s); re-attaching\n",
+				       down_s, CONFIG_NTN_REATTACH_TIMEOUT_S);
+				reattaches++;
+				detach_ntn();
+				if (attach_ntn() != 0) {
+					printk("Re-attach failed; aborting\n");
+					goto power_off;
+				}
+			}
+		} else if (len < 0) {
 			printk("Payload does not fit buffer; check CONFIG_TEST_TEMPLATE\n");
 		} else {
 			udp_send_and_recv(udp_fd, payload, len);
@@ -1476,7 +1569,15 @@ int main(void)
 			}
 		}
 
-		k_sleep(K_SECONDS(CONFIG_TEST_INTERVAL));
+		/* Sleep only for what is left of the interval: the send, the reply
+		 * wait (up to CONFIG_UDP_RECV_TIMEOUT_S) and any re-attach already
+		 * used part of it. If they overran, start the next cycle at once.
+		 */
+		int64_t remaining = deadline - k_uptime_get();
+
+		if (remaining > 0) {
+			k_sleep(K_MSEC(remaining));
+		}
 	}
 
 power_off:
